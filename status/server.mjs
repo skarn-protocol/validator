@@ -13,6 +13,9 @@ const PORT = Number(process.env.PORT || 9055);
 // detectar quando o no esta preso numa rede ANTIGA (imagem/subnet velho).
 const EXPECTED_CHAIN = process.env.EXPECTED_CHAIN || 'd6PKinJttxfYfif77EdoNKnotpk5fSfyPku9oJDU9co7oVkbS';
 const EXPECTED_SUBNET = process.env.EXPECTED_SUBNET || '2pTqqpENtHTi118Dh4PSbLkjA6ySpBBeRTK9emcrfksDFytAdg';
+const NETWORK = process.env.NETWORK || 'fuji';
+// Saldo (AVAX) abaixo do qual avisamos "vai expirar em breve".
+const LOW_BALANCE = Number(process.env.LOW_BALANCE || 0.1);
 const LOGO = fs.readFileSync(new URL('./logo.png', import.meta.url));
 
 async function nodeCall(path, body) {
@@ -23,12 +26,33 @@ async function nodeCall(path, body) {
   return r.json();
 }
 
+// Glacier: registro L1 on-chain (inclui inativos/expirados). Cache 30s (a pagina faz refresh a cada 5s).
+let _gl = { at: 0, map: new Map() };
+async function glacier() {
+  if (Date.now() - _gl.at < 30000) return _gl.map;
+  const url = `https://glacier-api.avax.network/v1/networks/${NETWORK}/l1Validators?subnetId=${EXPECTED_SUBNET}&pageSize=100&includeInactiveL1Validators=true`;
+  const r = await fetch(url, { signal: AbortSignal.timeout(8000) });
+  const d = await r.json();
+  const map = new Map();
+  for (const v of (d.validators || [])) {
+    const bal = Number(v.remainingBalance || 0) / 1e9;
+    const cur = map.get(v.nodeId);
+    // um nodeId pode ter VARIAS validacoes (re-registro deixa a antiga com saldo 0):
+    // fica com a MELHOR (maior saldo), senao um no saudavel apareceria como "Expirado".
+    if (!cur || bal > cur.balance) map.set(v.nodeId, { balance: bal, validationId: v.validationId });
+  }
+  _gl = { at: Date.now(), map };
+  return map;
+}
+
 // nomes de checks que NAO sao a L1 (primary chains + checks internos)
 const NON_L1 = new Set(['P', 'C', 'X', 'bls', 'bootstrapped', 'database', 'diskspace', 'network', 'router', 'validation']);
 
 async function gather() {
   const out = { ok: false, healthy: false, nodeID: null, checks: {},
-    l1Chain: null, connected: null, peers: null, l1Error: null, height: null, error: null };
+    l1Chain: null, connected: null, peers: null, l1Error: null, height: null, error: null,
+    // registro on-chain da L1 (via Glacier): 'ativo' | 'expirado' | 'vago' | null
+    regState: null, balance: null, validationId: null };
   try {
     const h = await nodeCall('/ext/health');            // 503 while bootstrapping, body still JSON
     out.healthy = !!h.healthy;
@@ -38,7 +62,6 @@ async function gather() {
     for (const [k, v] of Object.entries(out.checks)) {
       if (NON_L1.has(k) || k.length < 40) continue;
       out.l1Chain = k;
-      const net = v?.message?.engine ? v.message : v?.message; // tolera formatos
       const pc = v?.message?.networking?.percentConnected;
       if (typeof pc === 'number') out.connected = pc;
       out.height = v?.message?.engine?.consensus?.lastAcceptedHeight ?? null;
@@ -54,6 +77,18 @@ async function gather() {
     const p = await nodeCall('/ext/info', { jsonrpc: '2.0', id: 1, method: 'info.peers', params: {} });
     if (p?.result?.numPeers != null) out.peers = Number(p.result.numPeers);
   } catch { /* peers not ready */ }
+  // registro on-chain via Glacier: ativo (saldo>0) / expirado (saldo=0) / vago (fora da lista)
+  if (out.nodeID) {
+    try {
+      const gl = await glacier();          // Map nodeId -> {balance, validationId}
+      const me = gl.get(out.nodeID);
+      if (!me) { out.regState = 'vago'; }
+      else {
+        out.balance = me.balance; out.validationId = me.validationId;
+        out.regState = me.balance > 0 ? 'ativo' : 'expirado';
+      }
+    } catch { /* Glacier indisponivel */ }
+  }
   return out;
 }
 
@@ -70,10 +105,25 @@ function page(s) {
     : wrongNet
       ? { label: 'Wrong network', cls: 'err', sub: 'This node is tracking an OLD/unknown ZCore network. Update the validator image and recreate the container (see below).' }
       : s.healthy
-        ? { label: 'Synced and validating', cls: 'ok', sub: 'Your node is healthy and online. You can register now (1 ZEUS).' }
+        ? { label: 'Synced and validating', cls: 'ok', sub: 'Your node is healthy and online.' }
         : lowStake
           ? { label: 'Syncing (low connectivity)', cls: 'sync', sub: 'The node cannot reach enough of the network yet. It needs to connect to 80% of the stake to finish. Check the details below.' }
           : { label: 'Syncing...', cls: 'sync', sub: 'Downloading the P-Chain and the ZCore L1. This takes a while. The page refreshes itself.' };
+
+  // ===== Registro on-chain (Glacier): Ativo (verde) / Vago (azul) / Expirado (vermelho) =====
+  const lowBal = s.regState === 'ativo' && s.balance != null && s.balance < LOW_BALANCE;
+  const reg = s.regState == null
+    ? { label: 'Verificando registro…', cls: 'sync', dot: 'sync', sub: 'Consultando o registro on-chain.' }
+    : s.regState === 'ativo'
+      ? { label: lowBal ? 'Ativo - saldo baixo' : 'Ativo - em uso', cls: lowBal ? 'sync' : 'ok', dot: lowBal ? 'sync' : 'ok',
+          sub: lowBal
+            ? 'Registrado e validando, mas o saldo está acabando: faça top-up, senão expira.'
+            : 'Registrado on-chain e validando. Este slot está ocupado.' }
+      : s.regState === 'expirado'
+        ? { label: 'Expirado', cls: 'err', dot: 'err',
+            sub: 'Foi registrado, mas o saldo zerou e o validador foi desativado. Precisa de top-up para reativar.' }
+        : { label: 'Vago - disponível', cls: 'free', dot: 'free',
+            sub: 'Nenhum registro on-chain. Este slot está livre para registrar (1 ZEUS).' };
 
   const rows = Object.entries(s.checks).map(([k, v]) => {
     const good = !v?.error;
@@ -83,19 +133,21 @@ function page(s) {
 
   // painel de detalhes (o que o dono precisa pra diagnosticar)
   const metric = (label, value, cls) => `<div class="m"><div class="ml">${label}</div><div class="mv ${cls || ''}">${value}</div></div>`;
+  const hasBal = s.regState === 'ativo' || s.regState === 'expirado';
+  const balStr = hasBal ? (s.balance == null ? '-' : s.balance.toFixed(3) + ' AVAX') : '-';
   const details = s.ok ? `
     <div class="metrics">
       ${metric('Connected to stake', pct == null ? '-' : pct + '%', lowStake ? 'err' : (pct != null ? 'ok' : ''))}
-      ${metric('Required to sync', '80%', '')}
       ${metric('Peers', s.peers == null ? '-' : String(s.peers), (s.peers != null && s.peers < 3) ? 'err' : (s.peers != null ? 'ok' : ''))}
       ${metric('Block height', s.height == null ? '-' : String(s.height), '')}
+      ${metric('Saldo (validador)', balStr, s.regState === 'expirado' ? 'err' : (lowBal ? 'err' : (s.regState === 'ativo' ? 'ok' : '')))}
     </div>` : '';
 
   const netBanner = wrongNet ? `
     <div class="warn">
       <b>Wrong / old network.</b> This node is tracking chain <code>${esc(s.l1Chain.slice(0, 12))}...</code>,
       but the current ZCore L1 is <code>${esc(EXPECTED_CHAIN.slice(0, 12))}...</code>.<br>
-      Fix: <code>docker compose pull &amp;&amp; docker compose up -d --force-recreate</code> (pega a imagem nova, subnet <code>${esc(EXPECTED_SUBNET.slice(0, 10))}...</code>).
+      Fix: <code>docker compose pull &amp;&amp; docker compose up -d --force-recreate</code>.
     </div>` : '';
 
   const errBox = (s.l1Error && !wrongNet) ? `<div class="warn">${esc(s.l1Error)}</div>` : '';
@@ -113,10 +165,13 @@ body{margin:0;background:#0b0f14;color:#e6edf3;font:15px/1.5 system-ui,-apple-sy
 .brand{font-size:16px;font-weight:800;letter-spacing:.01em}
 .tag{font-size:11px;color:#4d5865;text-transform:uppercase;letter-spacing:.09em;font-weight:700}
 .dot{width:11px;height:11px;border-radius:50%;display:inline-block;margin-right:4px;box-shadow:0 0 0 4px rgba(255,255,255,.04)}
-.dot.ok{background:#3fb950}.dot.sync{background:#d29922}.dot.err{background:#f85149}
+.dot.ok{background:#3fb950}.dot.sync{background:#d29922}.dot.err{background:#f85149}.dot.free{background:#58a6ff}
 .big{font-size:23px;font-weight:800;display:flex;align-items:center;gap:11px;margin:0 0 6px}
-.ok{color:#3fb950}.sync{color:#d29922}.err{color:#f85149}
+.ok{color:#3fb950}.sync{color:#d29922}.err{color:#f85149}.free{color:#58a6ff}
 .sub{color:#9aa5b1;font-size:13px;margin-bottom:20px}
+.reg{display:flex;align-items:center;gap:10px;background:#0b0f14;border:1px solid #1e2a38;border-radius:14px;padding:14px 16px;margin:4px 0 4px}
+.reg .rl{font-size:17px;font-weight:800;display:flex;align-items:center;gap:9px}
+.reg .rs{color:#9aa5b1;font-size:12px;margin-top:2px}
 .metrics{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:18px 0}
 .m{background:#0b0f14;border:1px solid #1e2a38;border-radius:12px;padding:12px 14px}
 .ml{font-size:11px;color:#4d5865;text-transform:uppercase;letter-spacing:.06em;margin-bottom:3px}
@@ -132,6 +187,7 @@ td{padding:7px 0;border-top:1px solid #1e2a38;color:#9aa5b1}td:last-child{text-a
 <div class="head"><img src="/logo.png" alt="ZCore"><div><div class="brand">ZCore Validator</div><div class="tag">Node status</div></div></div>
 <div class="big ${st.cls}"><span class="dot ${st.cls}"></span>${st.label}</div>
 <div class="sub">${st.sub}</div>
+<div class="reg"><div><div class="rl ${reg.cls}"><span class="dot ${reg.dot}"></span>${reg.label}</div><div class="rs">${reg.sub}</div></div></div>
 ${netBanner}
 ${details}
 ${errBox}
