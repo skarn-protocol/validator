@@ -14,7 +14,7 @@ locally; the register/unstake scripts read it straight from the node.
 | Validator token (gate) | **ZEUS**, 1 ZEUS = 1 validator slot |
 | RPC | https://testnet.zcore.network/rpc |
 | Explorer | https://testnet.zcore.network |
-| Stack | avalanchego **v1.14.2** + subnet-evm **v1.14.2** (plugin do release do avalanchego) |
+| Stack | avalanchego **v1.15.0-fuji** (Helicon) + subnet-evm **v1.15.0-fuji** (plugin do mesmo release) |
 
 ## What you need
 
@@ -186,7 +186,7 @@ It pulls the latest image from Docker Hub and recreates the container. The data 
 which holds your **NodeID and BLS key**, is never touched, so you keep the same NodeID and stay
 registered. At the end it prints the new version and your NodeID.
 
-The version your node is running is shown in the **status page** (`http://<your-server-ip>:9660`), as a
+The version your node is running is shown in the **status page** (`http://<your-server-ip>:9055`), as a
 badge in the top right corner.
 
 ---

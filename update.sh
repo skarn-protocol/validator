@@ -25,6 +25,9 @@ fi
 IMAGE="zcorenetwork/validator:latest"
 NAME="zcore-validator"
 VOLUME="zcore-data"
+# a pagina de status e uma imagem SEPARADA (mostra a versao do no); atualizada junto
+STATUS_IMAGE="zcorenetwork/validator-status:latest"
+STATUS_NAME="zcore-status"
 
 BAR="======================================================================================"
 printf '\n%s\n' "$BAR"
@@ -70,6 +73,23 @@ else
     "$IMAGE" >/dev/null
 fi
 
+# Pagina de status: imagem SEPARADA (zcorenetwork/validator-status), e e ela que mostra a versao do no.
+# Recriada preservando a configuracao real do install.sh (rede, NODE_URL e porta publicada), lida do
+# proprio container - nao da pra assumir valores fixos aqui.
+if $SUDO docker inspect "$STATUS_NAME" >/dev/null 2>&1; then
+  say "   3b/4 updating the status page…"
+  S_NET=$($SUDO docker inspect "$STATUS_NAME" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}' 2>/dev/null | head -1)
+  S_URL=$($SUDO docker inspect "$STATUS_NAME" --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null | grep '^NODE_URL=' | cut -d= -f2- || true)
+  S_PORT=$($SUDO docker inspect "$STATUS_NAME" --format '{{range $p, $c := .HostConfig.PortBindings}}{{range $c}}{{.HostPort}}{{end}}{{end}}' 2>/dev/null | head -1)
+  $SUDO docker pull "$STATUS_IMAGE" >/dev/null 2>&1 || true
+  $SUDO docker rm -f "$STATUS_NAME" >/dev/null 2>&1 || true
+  $SUDO docker run -d --name "$STATUS_NAME" --restart unless-stopped \
+    ${S_NET:+--network "$S_NET"} \
+    ${S_URL:+-e NODE_URL="$S_URL"} \
+    ${S_PORT:+-p "$S_PORT":"$S_PORT"} \
+    "$STATUS_IMAGE" >/dev/null 2>&1 || say "   ⚠ status page failed to restart (non-fatal)"
+fi
+
 say "   4/4  waiting for the node to come back…"
 i=0
 NEW=""
@@ -92,6 +112,6 @@ else
   say "     docker logs -f $NAME"
 fi
 say ""
-say "   Status page : http://<your-server-ip>:9660"
+say "   Status page : http://<your-server-ip>:9055"
 say "   Dashboard   : https://dashboard.zcore.network/validators"
 printf '%s\n\n' "$BAR"
