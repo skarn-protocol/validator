@@ -31,6 +31,19 @@ fi
 
 # ZCore L1 subnet on Fuji - overridable via env, defaults to the official one.
 SUBNET="${SUBNET_ID:-2pTqqpENtHTi118Dh4PSbLkjA6ySpBBeRTK9emcrfksDFytAdg}"
+CHAIN="${CHAIN_ID_BLOCKCHAIN:-d6PKinJttxfYfif77EdoNKnotpk5fSfyPku9oJDU9co7oVkbS}"
+
+# skip-upgrade-check: a L1 produziu blocos DEPOIS da ativacao do fork Helicon (28/07/2026 15:00 UTC)
+# com o binario antigo, sem as regras novas. Sem esta flag o subnet-evm novo recusa carregar a chain
+# ("mismatching Helicon fork block timestamp in database") e a unica saida seria rewindar, perdendo
+# historico. Ver docs/UPGRADE-AVALANCHEGO.md. So pode existir UM arquivo config.* nesta pasta.
+mkdir -p "$DATA/configs/chains/$CHAIN"
+cat > "$DATA/configs/chains/$CHAIN/config.json" <<JSON
+{
+  "warp-api-enabled": true,
+  "skip-upgrade-check": true
+}
+JSON
 
 cat > "$DATA/configs/node.json" <<JSON
 {
