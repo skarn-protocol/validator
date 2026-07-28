@@ -170,7 +170,28 @@ Leaving is independent of the box, your node keeps running and can re-register. 
 
 ---
 
-# Part 3: Uninstall (remove the node from this server)
+# Part 3: Update (keep the node, get the new version)
+
+Avalanche activates **network upgrades** on Fuji with a set date. A node left on an outdated version
+**loses the primary network** and every Warp operation (register, remove, activate a validator) stops
+working, not only for you: the whole network loses signing weight.
+
+Updating is one command, and it **keeps your identity**:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/zcr-network/validator/main/update.sh | sh
+```
+
+It pulls the latest image from Docker Hub and recreates the container. The data volume (`zcore-data`),
+which holds your **NodeID and BLS key**, is never touched, so you keep the same NodeID and stay
+registered. At the end it prints the new version and your NodeID.
+
+The version your node is running is shown in the **status page** (`http://<your-server-ip>:9660`), as a
+badge in the top right corner.
+
+---
+
+# Part 4: Uninstall (remove the node from this server)
 
 Use `uninstall.sh` when you want to **completely remove** the validator from a server, you're
 decommissioning the box or moving to another host. It **permanently deletes** from this server:
