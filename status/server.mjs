@@ -49,7 +49,7 @@ async function glacier() {
 const NON_L1 = new Set(['P', 'C', 'X', 'bls', 'bootstrapped', 'database', 'diskspace', 'network', 'router', 'validation']);
 
 async function gather() {
-  const out = { ok: false, healthy: false, nodeID: null, checks: {},
+  const out = { ok: false, healthy: false, nodeID: null, version: null, checks: {},
     l1Chain: null, connected: null, peers: null, l1Error: null, height: null, error: null,
     // registro on-chain da L1 (via Glacier): 'ativo' | 'expirado' | 'vago' | null
     regState: null, balance: null, validationId: null };
@@ -73,6 +73,13 @@ async function gather() {
     const info = await nodeCall('/ext/info', { jsonrpc: '2.0', id: 1, method: 'info.getNodeID' });
     out.nodeID = info?.result?.nodeID || null;
   } catch { /* identity not ready yet */ }
+  try {
+    // versao do avalanchego: fica em DESTAQUE na pagina. Depois de um hard fork da Fuji (ex.: Helicon,
+    // 28/07/2026) rodar versao velha derruba a conexao com a rede primaria e quebra tudo que usa Warp,
+    // entao o dono do no precisa ver isso de relance. Ver docs/UPGRADE-AVALANCHEGO.md.
+    const v = await nodeCall('/ext/info', { jsonrpc: '2.0', id: 1, method: 'info.getNodeVersion' });
+    if (v?.result?.version) out.version = String(v.result.version).replace(/^avalanchego\//, 'v');
+  } catch { /* version not ready */ }
   try {
     const p = await nodeCall('/ext/info', { jsonrpc: '2.0', id: 1, method: 'info.peers', params: {} });
     if (p?.result?.numPeers != null) out.peers = Number(p.result.numPeers);
@@ -172,6 +179,8 @@ body{margin:0;background:#0b0f14;color:#e6edf3;font:15px/1.5 system-ui,-apple-sy
 .reg{display:flex;align-items:center;gap:10px;background:#0b0f14;border:1px solid #1e2a38;border-radius:14px;padding:14px 16px;margin:4px 0 4px}
 .reg .rl{font-size:17px;font-weight:800;display:flex;align-items:center;gap:9px}
 .reg .rs{color:#9aa5b1;font-size:12px;margin-top:2px}
+.head{display:flex;align-items:center;gap:12px}
+.ver{margin-left:auto;background:#0b2f24;border:1px solid #1c6b52;color:#6ee7b7;border-radius:999px;padding:5px 12px;font-family:ui-monospace,SFMono-Regular,monospace;font-size:12.5px;font-weight:800;letter-spacing:.02em;white-space:nowrap}
 .metrics{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:18px 0}
 .m{background:#0b0f14;border:1px solid #1e2a38;border-radius:12px;padding:12px 14px}
 .ml{font-size:11px;color:#4d5865;text-transform:uppercase;letter-spacing:.06em;margin-bottom:3px}
@@ -184,7 +193,7 @@ table{width:100%;border-collapse:collapse;margin-top:16px;font-size:13px}
 td{padding:7px 0;border-top:1px solid #1e2a38;color:#9aa5b1}td:last-child{text-align:right;font-weight:700}
 .foot{margin-top:20px;color:#3d4653;font-size:11px;line-height:1.6}
 </style></head><body><div class="card">
-<div class="head"><img src="/logo.png" alt="ZCore"><div><div class="brand">ZCore Validator</div><div class="tag">Node status</div></div></div>
+<div class="head"><img src="/logo.png" alt="ZCore"><div><div class="brand">ZCore Validator</div><div class="tag">Node status</div></div>${s.version ? `<div class="ver">${esc(s.version)}</div>` : ''}</div>
 <div class="big ${st.cls}"><span class="dot ${st.cls}"></span>${st.label}</div>
 <div class="sub">${st.sub}</div>
 <div class="reg"><div><div class="rl ${reg.cls}"><span class="dot ${reg.dot}"></span>${reg.label}</div><div class="rs">${reg.sub}</div></div></div>
