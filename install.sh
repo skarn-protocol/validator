@@ -192,10 +192,10 @@ else
  fi
  if $SUDO docker inspect zcore-validator >/dev/null 2>&1; then echo 'Existing legacy node detected. Do not run two nodes with the same identity. Use the documented migration first.'; exit 1; fi
  ask 'Build and start your Skarn node and read-only status page?' || exit 0
-  $SUDO docker build --build-arg TARGETARCH="$NODE_ARCH" -t skarn-validator-node:v1.15.2 "$DIR/.skarn-validator/node"
+  $SUDO docker build --build-arg TARGETARCH="$NODE_ARCH" -t skarn-validator-node:v1.15.3 "$DIR/.skarn-validator/node"
   $SUDO docker build -t skarn-validator-status:2026-10-18 "$DIR/.skarn-validator/status"
  $SUDO docker network create skarn-validator-net >/dev/null 2>&1 || true
- $SUDO docker run -d --name skarn-node --restart unless-stopped --network skarn-validator-net --security-opt no-new-privileges --pids-limit 512 --stop-timeout 60 -p "127.0.0.1:$API_PORT:9650" -e NODE_STAKING_PORT="$P2P_PORT" -p "$P2P_PORT:$P2P_PORT" -v skarn-validator-data:/root/.avalanchego skarn-validator-node:v1.15.2 >/dev/null
+ $SUDO docker run -d --name skarn-node --restart unless-stopped --network skarn-validator-net --security-opt no-new-privileges --pids-limit 512 --stop-timeout 60 -p "127.0.0.1:$API_PORT:9650" -e NODE_STAKING_PORT="$P2P_PORT" -p "$P2P_PORT:$P2P_PORT" -v skarn-validator-data:/root/.avalanchego skarn-validator-node:v1.15.3 >/dev/null
 fi
 if ! $SUDO docker inspect skarn-status >/dev/null 2>&1; then
   $SUDO docker build -t skarn-validator-status:2026-10-18 "$DIR/.skarn-validator/status"

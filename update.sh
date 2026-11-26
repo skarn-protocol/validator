@@ -23,7 +23,7 @@ EXPECTED=$(sed -n 's/.*"client.tar.gz": "\([a-f0-9]*\)".*/\1/p' "$DIR/.skarn-val
 [ "${#EXPECTED}" = 64 ]
 printf '%s  %s\n' "$EXPECTED" "$DIR/.skarn-validator/client.tar.gz" | sha256sum -c -
 tar xzf "$DIR/.skarn-validator/client.tar.gz" -C "$DIR/.skarn-validator"
-$SUDO docker build -t skarn-validator-node:v1.15.2 "$DIR/.skarn-validator/node"
+$SUDO docker build -t skarn-validator-node:v1.15.3 "$DIR/.skarn-validator/node"
 $SUDO docker build -t skarn-validator-status:2026-10-18 "$DIR/.skarn-validator/status"
 PUB=$($SUDO docker inspect "$NAME" --format '{{range .Config.Env}}{{println .}}{{end}}' | sed -n 's/^PUBLIC_IP=//p')
 $SUDO docker network create skarn-validator-net >/dev/null 2>&1 || true
@@ -31,7 +31,7 @@ $SUDO docker stop -t 60 "$NAME" >/dev/null
 # Never remove data. Keep old container for rollback.
 $SUDO docker rename "$NAME" skarn-node-before-update
 rollback(){ $SUDO docker rm -f skarn-node >/dev/null 2>&1 || true; $SUDO docker rename skarn-node-before-update "$NAME"; $SUDO docker start "$NAME" >/dev/null; }
-if ! $SUDO docker run -d --name skarn-node --restart unless-stopped --network skarn-validator-net --security-opt no-new-privileges --pids-limit 512 --stop-timeout 60 -e PUBLIC_IP="$PUB" -p 127.0.0.1:9650:9650 -p 9651:9651 -v "$MOUNT:/root/.avalanchego" skarn-validator-node:v1.15.2 >/dev/null; then rollback; exit 1; fi
+if ! $SUDO docker run -d --name skarn-node --restart unless-stopped --network skarn-validator-net --security-opt no-new-privileges --pids-limit 512 --stop-timeout 60 -e PUBLIC_IP="$PUB" -p 127.0.0.1:9650:9650 -p 9651:9651 -v "$MOUNT:/root/.avalanchego" skarn-validator-node:v1.15.3 >/dev/null; then rollback; exit 1; fi
 NEWID=''; I=0
 while [ "$I" -lt 30 ]; do
  NEWID=$($SUDO docker exec skarn-node sh -c 'curl -fsS --max-time 3 http://127.0.0.1:9650/ext/info -H "content-type: application/json" --data "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"info.getNodeID\"}"' 2>/dev/null | sed -n 's/.*"nodeID":"\([^"]*\)".*/\1/p' || true)
