@@ -1,0 +1,21 @@
+Create a polished, highly legible educational infographic for the Skarn validator dashboard. Use the attached Skarn logo as a brand reference, retaining its recognizable mark in a small header. White/off-white background, charcoal typography, deep ruby red accents, subtle pale blue and green accents, tasteful flat illustrated wallet and server icons, rounded cards, restrained shadows, elegant modern SaaS design. Landscape 1536x1024. Large text, ample spacing, no tiny dense paragraphs. All text in English.
+
+Title: "How AVAX powers your validator"
+Subtitle: "Fuji testnet · Wallet → P-Chain → Maintenance reserve"
+
+Three large cards connected clearly LEFT TO RIGHT by bold directional arrows:
+LEFT card: "1 · Your wallet"; "Fuji C-Chain"; "0x…"; "Deposit Fuji AVAX here". A wallet icon with AVAX token.
+MIDDLE card: "2 · Your P-Chain wallet"; "P-fuji…"; "Available AVAX". A distinct wallet icon. Label on arrow from LEFT to MIDDLE: "Menu 2 · Move AVAX". Smaller under-arrow label: "Choose C-Chain → P-Chain + amount".
+RIGHT card: "Validator reserve"; "Linked to your Validation ID"; "No separate wallet address". A server with a small battery/energy gauge. Label on arrow from MIDDLE to RIGHT: "Menu 3 · Install validator"; second line: "Allocates 0.2 AVAX initially". A second distinctly visible curved arrow from MIDDLE to RIGHT below it: "Menu 4 · Refill reserve".
+
+Below RIGHT, a downward arrow to a small card: "Network maintenance fees"; "Reserve pays automatically"; "Time left depends on the current fee".
+
+Below LEFT and MIDDLE, a slim reverse arrow with label: "Menu 2 · P-Chain → C-Chain"; "Returns available wallet AVAX". Keep this arrow separate from the reserve.
+
+Bottom strip with TWO clear notes:
+"A wallet deposit does not automatically refill the reserve."
+"Menu 6 · Remove validator: remaining reserve returns to your P-Chain wallet."
+
+Small secondary brand-colored note: "On Skarn: 1 GRNT in staking + SKRN for transaction fees."
+
+Accuracy constraints: C-Chain and P-Chain wallets belong to the same user. Reserve is network state associated with a validator, not another wallet. Do not show a reserve address or imply reserve can be withdrawn using Menu 2. Do not include private keys or real wallet addresses. Keep exact menu numbers 2 move, 3 install, 4 refill, 6 remove. Show arrows with unambiguous endpoints, no overlaps through text. Prioritize clarity over ornament. No watermark, no photorealistic scenes, no meaningless technical symbols.

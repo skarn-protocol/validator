@@ -1,0 +1,15 @@
+{
+  "name": "skarn-validator-client",
+  "private": true,
+  "type": "module",
+  "description": "Local Skarn validator management and signer.",
+  "scripts": {
+    "whoami": "node manage.mjs balances",
+    "register": "node register.mjs",
+    "unstake": "node unstake.mjs"
+  },
+  "dependencies": {
+    "@avalabs/avalanchejs": "^6.0.0",
+    "ethers": "^6.17.0"
+  }
+}

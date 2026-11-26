@@ -1,4 +1,4 @@
-// Shared helpers for the manual ZCore validator scripts (register / unstake).
+// Shared helpers for the manual Skarn validator scripts (register / unstake).
 // No dashboard involved — everything talks to public endpoints + your local node.
 import { ethers } from 'ethers';
 import * as ax from '@avalabs/avalanchejs';
@@ -15,37 +15,52 @@ export const NET = JSON.parse(fs.readFileSync(path.join(HERE, 'network.json'), '
 
 // .env (optional) + process.env — .env wins if present
 const env = { ...process.env };
+const desktop = globalThis.SKARN_LOCAL_OPERATOR;
 try {
-  for (const ln of fs.readFileSync(path.join(HERE, '.env'), 'utf8').split('\n')) {
+  if (desktop) throw Error('Desktop signer uses memory only');
+  for (const ln of fs.readFileSync(process.env.OPERATOR_ENV || '/operator/.env', 'utf8').split('\n')) {
     const m = ln.match(/^\s*([A-Za-z0-9_]+)\s*=\s*(.*)$/);
     if (m) env[m[1]] = m[2].trim().replace(/^["']|["']$/g, '').replace(/\r$/, '');
   }
 } catch { /* no .env, rely on process.env */ }
+if(desktop){env.PRIVATE_KEY=desktop.privateKey;delete env.EVM_PRIVATE_KEY;delete env.PCHAIN_PRIVATE_KEY;}
 
-// One secp256k1 key funds everything: its EVM address holds ZEUS, its P-Chain
+// One secp256k1 key funds everything: its EVM address holds GRNT, its P-Chain
 // address holds AVAX. You can override the P-Chain key separately if you want.
 const RAW_EVM = env.PRIVATE_KEY || env.EVM_PRIVATE_KEY;
+if (!/^(0x)?[a-fA-F0-9]{64}$/.test(RAW_EVM || '')) throw Error('Invalid local PRIVATE_KEY');
 if (!RAW_EVM) throw new Error('Set PRIVATE_KEY in register/.env (see .env.example)');
 export const EVM_KEY = (RAW_EVM.startsWith('0x') ? '' : '0x') + RAW_EVM.trim();
 export const PCHAIN_KEY = (env.PCHAIN_PRIVATE_KEY || RAW_EVM).replace(/^0x/, '').trim();
-export const NODE_URL = (env.NODE_URL || 'http://127.0.0.1:9650').replace(/\/$/, '');
+if (!/^[a-fA-F0-9]{64}$/.test(PCHAIN_KEY)) throw Error('Invalid local PCHAIN_PRIVATE_KEY');
+const localPort=process.env.NODE_API_PORT||'9650';if(!/^\d{4,5}$/.test(localPort)||Number(localPort)>65535)throw Error('Invalid local RPC port');
+export const NODE_URL = 'http://127.0.0.1:'+localPort;
 
 export const L1_RPC = NET.rpc;
 export const PCHAIN = NET.pchainApi;
 export const SUBNET_ID = NET.subnetId;
 export const NETWORK_ID = NET.networkId;
 export const SIGAGG = NET.sigAgg;
-export const ZEUS_ADDR = NET.contracts.ZEUS;
+export const GRNT_ADDR = NET.contracts.GARNET;
 export const STAKING_MANAGER = NET.contracts.StakingManager;
 export const VALIDATOR_MANAGER = NET.contracts.ValidatorManager;
 export const VALIDATOR_REWARDS = NET.contracts.ValidatorRewards;
 export const WARP_PRECOMPILE = '0x0200000000000000000000000000000000000005';
 export const DELEGATION_FEE_BIPS = 100, MIN_STAKE_DURATION = 100;
 
-export const STATE_FILE = path.join(HERE, 'validator-state.json');
-export const loadState = () => { try { return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')); } catch { return {}; } };
-export const saveState = (s) => fs.writeFileSync(STATE_FILE, JSON.stringify(s, null, 2));
+export const STATE_FILE = desktop?.stateFile || '/state/validator-state.json';
+export const loadState = () => { if(!fs.existsSync(STATE_FILE)) return {}; const s=JSON.parse(fs.readFileSync(STATE_FILE,'utf8')); if(s.chainId!==NET.chainId||s.blockchainId!==NET.blockchainId||s.subnetId!==NET.subnetId) throw Error('State belongs to another chain'); return s; };
+export const saveState = (s) => {const tmp=STATE_FILE+'.tmp';fs.writeFileSync(tmp,JSON.stringify({...s,chainId:NET.chainId,blockchainId:NET.blockchainId,subnetId:NET.subnetId},null,2),{mode:0o600});fs.chmodSync(tmp,0o600);fs.renameSync(tmp,STATE_FILE);};
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// avalanchejs 6 removed the getTxStatus wrapper; poll the node directly and fall back to getTx.
+export async function pTxStatus(api, txID) {
+  const call = async (method, params) => { const r = await (await fetch(api + '/ext/bc/P', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })).json(); return r; };
+  const st = await call('platform.getTxStatus', { txID });
+  if (!st.error) return st.result;
+  const tx = await call('platform.getTx', { txID, encoding: 'hex' });
+  return { status: tx.error ? 'Processing' : 'Committed' };
+}
+
 
 export { ethers, ax, Interface, Contract, Wallet, JsonRpcProvider, getBytes, hexlify, sha256 };
 
@@ -120,6 +135,12 @@ export async function aggregateViaNode(warpMsgHex) {
 // Etapa C (ack): the off-chain signature-aggregator service (self-hosted, public HTTP).
 export async function aggregateAck(messageHex, justificationHex) {
   const body = { message: messageHex.replace(/^0x/, ''), 'quorum-percentage': 67, 'signing-subnet-id': SUBNET_ID };
+  // Pin the proposed P-Chain height used by Warp verification; latest accepted may be ahead.
+  const heightResponse = await fetch(PCHAIN + '/ext/bc/P', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({jsonrpc:'2.0',id:1,method:'platform.getProposedHeight',params:{}}), signal: AbortSignal.timeout(15000) });
+  const heightResult = await heightResponse.json();
+  const height = Number(heightResult?.result?.height);
+  if (heightResult.error || !Number.isSafeInteger(height) || height < 0) throw new Error('P-Chain height unavailable for aggregation');
+  if (!justificationHex) body['pchain-height'] = height;
   if (justificationHex) body.justification = justificationHex.replace(/^0x/, '');
   const r = await fetch(SIGAGG, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const d = await r.json().catch(() => ({})); const signed = d?.['signed-message'] || d?.signedMessage;
@@ -150,6 +171,7 @@ export async function findInitiateForNode(nodeBytesHex) {
 // ---------- shared setup ----------
 export async function setup() {
   const provider = new JsonRpcProvider(L1_RPC);
+  if(Number((await provider.getNetwork()).chainId)!==NET.chainId)throw Error('Wrong chain');
   const owner = new Wallet(EVM_KEY, provider);
   const pvmapi = new ax.pvm.PVMApi(PCHAIN);
   const ctx = await ax.Context.getContextFromURI(PCHAIN);
@@ -165,17 +187,17 @@ export async function pchainBalanceNano(addr) {
 }
 export async function isOnPChain(pvmapi, validationIDHex) {
   const vidCb58 = ax.Id.fromHex(validationIDHex.replace(/^0x/, '')).toString();
-  try { const v = await pvmapi.getL1Validator(vidCb58); return !!(v && (v.nodeID || v.weight)); } catch { return false; }
+  try { const v = await pvmapi.getL1Validator(vidCb58); return !!(v && (v.nodeID || v.weight)); } catch(error) { if(/not found|couldn't find|does not exist|unknown validator/i.test(error.message))return false;throw error; }
 }
 
 // ---------- ValidatorManager status (chain = source of truth) ----------
 // ACP-99 ValidatorStatus: 0 Unknown | 1 PendingAdded | 2 Active | 3 PendingRemoved | 4 Completed | 5 Invalidated.
 // Reads it fresh from the VM. NEVER trust a saved validationID without checking this: a SendWarpMessage
 // initiate log stays on-chain forever, so a REMOVED validator still "looks like" an initiate you can resume.
-const VM_GETVALIDATOR_ABI = 'function getValidator(bytes32) view returns (tuple(uint8 status, bytes nodeID, uint64 sw, uint64 sn, uint64 rn, uint64 weight))';
+const VM_GETVALIDATOR_ABI = 'function getValidator(bytes32) view returns (tuple(uint8 status, bytes nodeID, uint64 sw, uint64 sn, uint64 rn, uint64 weight,uint64 startTime,uint64 endTime))';
 export async function vmStatus(provider, validationIDHex) {
   try { return Number((await new Contract(VALIDATOR_MANAGER, [VM_GETVALIDATOR_ABI], provider).getValidator(validationIDHex)).status); }
-  catch { return 0; }
+  catch { throw Error('Cannot verify validator status; no transaction sent'); }
 }
 // A registration you can RESUME (mid-flight or already active). 0/3/4/5 are dead for a fresh register.
 export const isResumableRegistration = (s) => s === 1 || s === 2;

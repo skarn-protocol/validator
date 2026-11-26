@@ -1,223 +1,31 @@
-// ZCore validator, read-only status page.
-// Runs in its own container, reads the node OVER THE INTERNAL DOCKER NETWORK
-// (http://zcore-validator:9650) and serves a small HTML status page on :9055.
-// The node's API (9650) stays bound to localhost, only this curated, read-only
-// status is exposed. This app NEVER proxies arbitrary calls: it fetches a fixed
-// set of endpoints and renders HTML.
 import http from 'node:http';
 import fs from 'node:fs';
-
-const NODE_URL = (process.env.NODE_URL || 'http://zcore-validator:9650').replace(/\/$/, '');
-const PORT = Number(process.env.PORT || 9055);
-// Rede ZCore ATUAL (atualizar no reset, junto do dashboard/src/network.json). Serve pra
-// detectar quando o no esta preso numa rede ANTIGA (imagem/subnet velho).
-const EXPECTED_CHAIN = process.env.EXPECTED_CHAIN || 'd6PKinJttxfYfif77EdoNKnotpk5fSfyPku9oJDU9co7oVkbS';
-const EXPECTED_SUBNET = process.env.EXPECTED_SUBNET || '2pTqqpENtHTi118Dh4PSbLkjA6ySpBBeRTK9emcrfksDFytAdg';
-const NETWORK = process.env.NETWORK || 'fuji';
-// Saldo (AVAX) abaixo do qual avisamos "vai expirar em breve".
-const LOW_BALANCE = Number(process.env.LOW_BALANCE || 0.1);
-const LOGO = fs.readFileSync(new URL('./logo.png', import.meta.url));
-
-async function nodeCall(path, body) {
-  const opt = body
-    ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
-    : {};
-  const r = await fetch(NODE_URL + path, { ...opt, signal: AbortSignal.timeout(8000) });
-  return r.json();
+const NODE_URL=process.env.NODE_URL||'http://skarn-node:9650';
+const CHAIN='nCvzrqbH9xSbMEFLREjQscago5thTd5UmfbfwAp2wh93HGBP';
+const SUBNET='2FSaZcwT7Xuoz8NC7YgBTFX6ojyde2xjGji7af4y9JGHs7nT43';
+const PORT=Number(process.env.PORT||9055);
+const esc=s=>String(s??'—').replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&#39;'}[c]));
+async function rpc(url,method,params={}){const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params}),signal:AbortSignal.timeout(5000)});const j=await r.json();if(j.error)throw Error('RPC unavailable');return j.result;}
+let cached=null,pending=null;
+async function collect(){
+ const s={checkedAt:new Date().toISOString(),nodeID:null,version:null,height:null,processing:null,connected:null,health:'unknown',registration:'unknown',balance:null,error:null};
+ const results=await Promise.allSettled([rpc(NODE_URL+'/ext/health','health.health'),rpc(NODE_URL+'/ext/info','info.getNodeID'),rpc(NODE_URL+'/ext/info','info.getNodeVersion')]);
+ const h=results[0].value?.checks?.[CHAIN];
+ if(h){const c=h.message?.engine?.consensus;s.height=c?.lastAcceptedHeight??null;s.processing=c?.processingBlocks??null;s.connected=h.message?.networking?.percentConnected??null;s.error=h.error||null;s.health=h.error?'degraded':c?'healthy':'syncing';}
+ s.nodeID=results[1].value?.nodeID??null;s.version=results[2].value?.version??null;
+ if(s.nodeID){try{const v=await rpc('https://api.avax-test.network/ext/bc/P','platform.getCurrentValidators',{subnetID:SUBNET});const me=v.validators.find(x=>x.nodeID===s.nodeID);if(!me)s.registration='not_registered';else{const live=await rpc('https://api.avax-test.network/ext/bc/P','platform.getL1Validator',{validationID:me.validationID});s.balance=Number(live.balance)/1e9;s.registration=s.balance>0?'active':'inactive';}}catch{/* Preserve unknown instead of reporting false inactivity. */}}
+ cached={at:Date.now(),data:s};return s;
 }
-
-// Glacier: registro L1 on-chain (inclui inativos/expirados). Cache 30s (a pagina faz refresh a cada 5s).
-let _gl = { at: 0, map: new Map() };
-async function glacier() {
-  if (Date.now() - _gl.at < 30000) return _gl.map;
-  const url = `https://glacier-api.avax.network/v1/networks/${NETWORK}/l1Validators?subnetId=${EXPECTED_SUBNET}&pageSize=100&includeInactiveL1Validators=true`;
-  const r = await fetch(url, { signal: AbortSignal.timeout(8000) });
-  const d = await r.json();
-  const map = new Map();
-  for (const v of (d.validators || [])) {
-    const bal = Number(v.remainingBalance || 0) / 1e9;
-    const cur = map.get(v.nodeId);
-    // um nodeId pode ter VARIAS validacoes (re-registro deixa a antiga com saldo 0):
-    // fica com a MELHOR (maior saldo), senao um no saudavel apareceria como "Expirado".
-    if (!cur || bal > cur.balance) map.set(v.nodeId, { balance: bal, validationId: v.validationId });
-  }
-  _gl = { at: Date.now(), map };
-  return map;
+async function snapshot(){if(cached&&Date.now()-cached.at<15000)return cached.data;if(!pending)pending=collect().finally(()=>pending=null);return pending;}
+export function page(s){const label={healthy:'Consensus healthy',degraded:'Consensus degraded',syncing:'Synchronizing',unknown:'Node status unavailable'}[s.health];const color=s.health==='healthy'?'good':s.health==='degraded'?'warn':'muted';const reg={active:'Registered · reserve funded',inactive:'Inactive · refill required',not_registered:'Not registered',unknown:'Registration unavailable'}[s.registration];const metric=(label,value,sub='')=>`<div class="metric"><span>${label}</span><strong>${esc(value)}</strong><small>${sub}</small></div>`;
+ return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="20"><title>Skarn · Validator status</title><link rel="stylesheet" href="/assets/status.css"></head><body><div class="shell"><header><a class="brand" href="https://skarn.network"><img src="/assets/logo.png" alt=""><span>SKARN<span class="red">.</span></span></a><div class="header-tags"><span>TESTNET</span><span>READ ONLY</span></div></header><main><div class="eyebrow">NETWORK OPERATIONS / YOUR NODE</div><div class="intro"><div><h1>Validator status<span class="red">.</span></h1><p>A clear view of your contribution to the network.</p></div><div class="version">${esc(s.version||'Connecting…')}</div></div><section class="overview"><div><div class="section-label">CONSENSUS</div><h2 class="${color}"><i class="dot"></i>${label}</h2><p>${s.health==='healthy'?'The latest local consensus check passed.':s.health==='degraded'?'The node responds, but block acceptance or connectivity needs attention.':'Waiting for a current local consensus check.'}</p></div><div class="registration"><div class="section-label">VALIDATOR REGISTRATION</div><strong>${reg}</strong><p>Registration and consensus are checked separately.</p></div></section><div class="metrics">${metric('Accepted block',s.height?.toLocaleString('en-US'),'Latest accepted height')}${metric('Blocks processing',s.processing,'Pending consensus decisions')}${metric('Connected weight',s.connected==null?'—':(s.connected*100).toFixed(1)+'%','Local network health')}${metric('Fuji AVAX reserve',s.balance==null?'—':s.balance.toFixed(4),s.balance==null?'P-Chain reserve unavailable':`~${(s.balance/.000000512/86400).toFixed(1)} days at the minimum fee`)}</div>${s.error?`<section class="alert"><strong>Consensus check details</strong><pre>${esc(s.error)}</pre></section>`:''}<section class="identity"><div class="section-label">NODE IDENTITY</div><code>${esc(s.nodeID)}</code><div class="identity-foot">Skarn Testnet <span>Chain 7527 · Avalanche Fuji</span></div></section><footer><span><i class="dot good"></i>Read-only monitoring · refreshes every 20 seconds</span><span>Checked ${esc(s.checkedAt)}</span></footer></main></div></body></html>`;
 }
-
-// nomes de checks que NAO sao a L1 (primary chains + checks internos)
-const NON_L1 = new Set(['P', 'C', 'X', 'bls', 'bootstrapped', 'database', 'diskspace', 'network', 'router', 'validation']);
-
-async function gather() {
-  const out = { ok: false, healthy: false, nodeID: null, version: null, checks: {},
-    l1Chain: null, connected: null, peers: null, l1Error: null, height: null, error: null,
-    // registro on-chain da L1 (via Glacier): 'ativo' | 'expirado' | 'vago' | null
-    regState: null, balance: null, validationId: null };
-  try {
-    const h = await nodeCall('/ext/health');            // 503 while bootstrapping, body still JSON
-    out.healthy = !!h.healthy;
-    out.checks = h.checks || {};
-    out.ok = true;
-    // acha o check da L1 (a chave e o blockchainID em cb58, ~49 chars, nao um dos nomes fixos)
-    for (const [k, v] of Object.entries(out.checks)) {
-      if (NON_L1.has(k) || k.length < 40) continue;
-      out.l1Chain = k;
-      const pc = v?.message?.networking?.percentConnected;
-      if (typeof pc === 'number') out.connected = pc;
-      out.height = v?.message?.engine?.consensus?.lastAcceptedHeight ?? null;
-      if (v?.error) out.l1Error = String(v.error);
-      break;
-    }
-  } catch (e) { out.error = String(e?.message || e); return out; }
-  try {
-    const info = await nodeCall('/ext/info', { jsonrpc: '2.0', id: 1, method: 'info.getNodeID' });
-    out.nodeID = info?.result?.nodeID || null;
-  } catch { /* identity not ready yet */ }
-  try {
-    // versao do avalanchego: fica em DESTAQUE na pagina. Depois de um hard fork da Fuji (ex.: Helicon,
-    // 28/07/2026) rodar versao velha derruba a conexao com a rede primaria e quebra tudo que usa Warp,
-    // entao o dono do no precisa ver isso de relance. Ver docs/UPGRADE-AVALANCHEGO.md.
-    const v = await nodeCall('/ext/info', { jsonrpc: '2.0', id: 1, method: 'info.getNodeVersion' });
-    if (v?.result?.version) out.version = String(v.result.version).replace(/^avalanchego\//, 'v');
-  } catch { /* version not ready */ }
-  try {
-    const p = await nodeCall('/ext/info', { jsonrpc: '2.0', id: 1, method: 'info.peers', params: {} });
-    if (p?.result?.numPeers != null) out.peers = Number(p.result.numPeers);
-  } catch { /* peers not ready */ }
-  // registro on-chain via Glacier: ativo (saldo>0) / expirado (saldo=0) / vago (fora da lista)
-  if (out.nodeID) {
-    try {
-      const gl = await glacier();          // Map nodeId -> {balance, validationId}
-      const me = gl.get(out.nodeID);
-      if (!me) { out.regState = 'vago'; }
-      else {
-        out.balance = me.balance; out.validationId = me.validationId;
-        out.regState = me.balance > 0 ? 'ativo' : 'expirado';
-      }
-    } catch { /* Glacier indisponivel */ }
-  }
-  return out;
-}
-
-const esc = (s) => String(s).replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
-
-function page(s) {
-  // rede errada? (o no esta numa L1 que NAO e a atual) -> a causa #1 de ficar preso em "syncing"
-  const wrongNet = s.ok && s.l1Chain && s.l1Chain !== EXPECTED_CHAIN;
-  const pct = s.connected == null ? null : Math.round(s.connected * 1000) / 10; // 1 casa
-  const lowStake = pct != null && pct < 80;
-
-  const st = !s.ok
-    ? { label: 'Node unreachable', cls: 'err', sub: 'The validator container did not respond. Check that it is running (docker ps).' }
-    : wrongNet
-      ? { label: 'Wrong network', cls: 'err', sub: 'This node is tracking an OLD/unknown ZCore network. Update the validator image and recreate the container (see below).' }
-      : s.healthy
-        ? { label: 'Synced and validating', cls: 'ok', sub: 'Your node is healthy and online.' }
-        : lowStake
-          ? { label: 'Syncing (low connectivity)', cls: 'sync', sub: 'The node cannot reach enough of the network yet. It needs to connect to 80% of the stake to finish. Check the details below.' }
-          : { label: 'Syncing...', cls: 'sync', sub: 'Downloading the P-Chain and the ZCore L1. This takes a while. The page refreshes itself.' };
-
-  // ===== Registro on-chain (Glacier): Ativo (verde) / Vago (azul) / Expirado (vermelho) =====
-  const lowBal = s.regState === 'ativo' && s.balance != null && s.balance < LOW_BALANCE;
-  const reg = s.regState == null
-    ? { label: 'Verificando registro…', cls: 'sync', dot: 'sync', sub: 'Consultando o registro on-chain.' }
-    : s.regState === 'ativo'
-      ? { label: lowBal ? 'Ativo - saldo baixo' : 'Ativo - em uso', cls: lowBal ? 'sync' : 'ok', dot: lowBal ? 'sync' : 'ok',
-          sub: lowBal
-            ? 'Registrado e validando, mas o saldo está acabando: faça top-up, senão expira.'
-            : 'Registrado on-chain e validando. Este slot está ocupado.' }
-      : s.regState === 'expirado'
-        ? { label: 'Expirado', cls: 'err', dot: 'err',
-            sub: 'Foi registrado, mas o saldo zerou e o validador foi desativado. Precisa de top-up para reativar.' }
-        : { label: 'Vago - disponível', cls: 'free', dot: 'free',
-            sub: 'Nenhum registro on-chain. Este slot está livre para registrar (1 ZEUS).' };
-
-  const rows = Object.entries(s.checks).map(([k, v]) => {
-    const good = !v?.error;
-    const name = (k.length >= 40) ? 'ZCore L1 (' + k.slice(0, 6) + '...)' : k;
-    return `<tr><td>${esc(name)}</td><td class="${good ? 'ok' : 'sync'}">${good ? 'ok' : 'waiting'}</td></tr>`;
-  }).join('');
-
-  // painel de detalhes (o que o dono precisa pra diagnosticar)
-  const metric = (label, value, cls) => `<div class="m"><div class="ml">${label}</div><div class="mv ${cls || ''}">${value}</div></div>`;
-  const hasBal = s.regState === 'ativo' || s.regState === 'expirado';
-  const balStr = hasBal ? (s.balance == null ? '-' : s.balance.toFixed(3) + ' AVAX') : '-';
-  const details = s.ok ? `
-    <div class="metrics">
-      ${metric('Connected to stake', pct == null ? '-' : pct + '%', lowStake ? 'err' : (pct != null ? 'ok' : ''))}
-      ${metric('Peers', s.peers == null ? '-' : String(s.peers), (s.peers != null && s.peers < 3) ? 'err' : (s.peers != null ? 'ok' : ''))}
-      ${metric('Block height', s.height == null ? '-' : String(s.height), '')}
-      ${metric('Saldo (validador)', balStr, s.regState === 'expirado' ? 'err' : (lowBal ? 'err' : (s.regState === 'ativo' ? 'ok' : '')))}
-    </div>` : '';
-
-  const netBanner = wrongNet ? `
-    <div class="warn">
-      <b>Wrong / old network.</b> This node is tracking chain <code>${esc(s.l1Chain.slice(0, 12))}...</code>,
-      but the current ZCore L1 is <code>${esc(EXPECTED_CHAIN.slice(0, 12))}...</code>.<br>
-      Fix: <code>docker compose pull &amp;&amp; docker compose up -d --force-recreate</code>.
-    </div>` : '';
-
-  const errBox = (s.l1Error && !wrongNet) ? `<div class="warn">${esc(s.l1Error)}</div>` : '';
-
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="refresh" content="5"><title>ZCore Validator status</title>
-<style>
-:root{color-scheme:dark}
-*{box-sizing:border-box}
-body{margin:0;background:#0b0f14;color:#e6edf3;font:15px/1.5 system-ui,-apple-system,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:20px}
-.card{background:#111823;border:1px solid #1e2a38;border-radius:20px;padding:30px 34px;max-width:540px;width:100%;box-shadow:0 24px 60px -24px #000}
-.head{display:flex;align-items:center;gap:12px;margin-bottom:22px}
-.head img{width:40px;height:40px;border-radius:11px}
-.brand{font-size:16px;font-weight:800;letter-spacing:.01em}
-.tag{font-size:11px;color:#4d5865;text-transform:uppercase;letter-spacing:.09em;font-weight:700}
-.dot{width:11px;height:11px;border-radius:50%;display:inline-block;margin-right:4px;box-shadow:0 0 0 4px rgba(255,255,255,.04)}
-.dot.ok{background:#3fb950}.dot.sync{background:#d29922}.dot.err{background:#f85149}.dot.free{background:#58a6ff}
-.big{font-size:23px;font-weight:800;display:flex;align-items:center;gap:11px;margin:0 0 6px}
-.ok{color:#3fb950}.sync{color:#d29922}.err{color:#f85149}.free{color:#58a6ff}
-.sub{color:#9aa5b1;font-size:13px;margin-bottom:20px}
-.reg{display:flex;align-items:center;gap:10px;background:#0b0f14;border:1px solid #1e2a38;border-radius:14px;padding:14px 16px;margin:4px 0 4px}
-.reg .rl{font-size:17px;font-weight:800;display:flex;align-items:center;gap:9px}
-.reg .rs{color:#9aa5b1;font-size:12px;margin-top:2px}
-.head{display:flex;align-items:center;gap:12px}
-.ver{margin-left:auto;background:#0b2f24;border:1px solid #1c6b52;color:#6ee7b7;border-radius:999px;padding:5px 12px;font-family:ui-monospace,SFMono-Regular,monospace;font-size:12.5px;font-weight:800;letter-spacing:.02em;white-space:nowrap}
-.metrics{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:18px 0}
-.m{background:#0b0f14;border:1px solid #1e2a38;border-radius:12px;padding:12px 14px}
-.ml{font-size:11px;color:#4d5865;text-transform:uppercase;letter-spacing:.06em;margin-bottom:3px}
-.mv{font-size:20px;font-weight:800}
-.warn{background:#2a1618;border:1px solid #5c2b2f;color:#ffb4b0;border-radius:12px;padding:12px 14px;font-size:12.5px;margin:14px 0;line-height:1.55}
-.warn code{background:#0b0f14;border:1px solid #3a2528;border-radius:6px;padding:1px 6px;color:#ffd7d4;font-family:ui-monospace,monospace;font-size:11.5px}
-.lbl{font-size:11px;color:#4d5865;text-transform:uppercase;letter-spacing:.06em;margin-bottom:5px}
-.id{font-family:ui-monospace,SFMono-Regular,monospace;font-size:12px;background:#0b0f14;border:1px solid #1e2a38;border-radius:10px;padding:10px 12px;word-break:break-all;color:#adbac7}
-table{width:100%;border-collapse:collapse;margin-top:16px;font-size:13px}
-td{padding:7px 0;border-top:1px solid #1e2a38;color:#9aa5b1}td:last-child{text-align:right;font-weight:700}
-.foot{margin-top:20px;color:#3d4653;font-size:11px;line-height:1.6}
-</style></head><body><div class="card">
-<div class="head"><img src="/logo.png" alt="ZCore"><div><div class="brand">ZCore Validator</div><div class="tag">Node status</div></div>${s.version ? `<div class="ver">${esc(s.version)}</div>` : ''}</div>
-<div class="big ${st.cls}"><span class="dot ${st.cls}"></span>${st.label}</div>
-<div class="sub">${st.sub}</div>
-<div class="reg"><div><div class="rl ${reg.cls}"><span class="dot ${reg.dot}"></span>${reg.label}</div><div class="rs">${reg.sub}</div></div></div>
-${netBanner}
-${details}
-${errBox}
-${s.nodeID ? `<div class="lbl">NodeID</div><div class="id">${esc(s.nodeID)}</div>` : ''}
-${rows ? `<table>${rows}</table>` : ''}
-<div class="foot">Auto-refreshes every 5s. Port ${PORT}. Read-only: the node API (9650) stays private on localhost.</div>
-</div></body></html>`;
-}
-
-http.createServer(async (req, res) => {
-  if (req.url === '/logo.png') {
-    res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' });
-    return res.end(LOGO);
-  }
-  if (req.url === '/api') {
-    const s = await gather();
-    res.writeHead(200, { 'content-type': 'application/json' });
-    return res.end(JSON.stringify(s));
-  }
-  if (req.url === '/healthz') { res.writeHead(200); return res.end('ok'); }
-  const s = await gather();
-  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-  res.end(page(s));
-}).listen(PORT, () => console.log(`zcore-status on :${PORT}, reading ${NODE_URL} (read-only)`));
+const assets=new Map(['logo.png','status.css','inter.woff2','space-grotesk.woff2'].map(f=>['/assets/'+f,{data:fs.readFileSync(new URL('./assets/'+f,import.meta.url)),type:f.endsWith('.png')?'image/png':f.endsWith('.css')?'text/css':'font/woff2'}]));
+if(process.env.STATUS_NO_LISTEN!=='1')http.createServer(async(req,res)=>{
+ res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Content-Security-Policy',"default-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; frame-ancestors 'none'; form-action 'none'");
+ if(req.method!=='GET'&&req.method!=='HEAD'){res.writeHead(405);return res.end();}
+ const asset=assets.get(req.url);if(asset){res.writeHead(200,{'content-type':asset.type});return res.end(req.method==='HEAD'?undefined:asset.data);}
+ if(req.url==='/healthz'){res.writeHead(200);return res.end('ok');}
+ if(req.url!=='/'&&req.url!=='/api/status'){res.writeHead(404);return res.end('Not found');}
+ const s=await snapshot();res.writeHead(200,{'content-type':req.url==='/'?'text/html; charset=utf-8':'application/json','cache-control':'no-store'});res.end(req.method==='HEAD'?undefined:req.url==='/'?page(s):JSON.stringify(s));
+}).listen(PORT,'0.0.0.0',()=>console.log('Skarn read-only status listening'));

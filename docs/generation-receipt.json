@@ -1,0 +1,9 @@
+{
+  "model": "gpt-image-2.5-sunburst",
+  "provider": "existing Azure deployment",
+  "method": "imagegen bundled CLI edit with logo reference",
+  "size": "1536x1024",
+  "quality": "high",
+  "sha256": "31b88145e65355c402079942f5362754c565d5477937305978e94b69867e9d74",
+  "prompt_sha256": "52cea6224b36d960372d1d3e270946307f3cfd455059bb90d17c8a1ab36c08fb"
+}

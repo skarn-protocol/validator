@@ -1,0 +1,16 @@
+{
+  "chainId": 7527,
+  "rpc": "https://testnet.skarn.network/rpc",
+  "explorer": "https://testnet.skarn.network",
+  "networkId": 5,
+  "pchainApi": "https://api.avax-test.network",
+  "subnetId": "2FSaZcwT7Xuoz8NC7YgBTFX6ojyde2xjGji7af4y9JGHs7nT43",
+  "blockchainId": "nCvzrqbH9xSbMEFLREjQscago5thTd5UmfbfwAp2wh93HGBP",
+  "sigAgg": "https://dashboard.skarn.network/api/aggregate-signatures",
+  "contracts": {
+    "GARNET": "0xDA469A0141B990803931B7dB768f4F4346cD0424",
+    "StakingManager": "0x100c0De1C0FFEe00000000000000000000000000",
+    "ValidatorManager": "0x0FEEDC0DE0000000000000000000000000000000",
+    "ValidatorRewards": "0x6F015a2d27f0527D64091C258ec450f7a0116faC"
+  }
+}

@@ -1,223 +1,75 @@
-# Run a ZCore validator
+# Skarn validator — local signer and isolated monitoring
 
-Spin up a **ZCore Network** validator node with Docker and register it entirely from the
-**command line**, no dashboard, no web UI. The node builds its own identity (NodeID + BLS key)
-locally; the register/unstake scripts read it straight from the node.
+The approved status design is in `status/preview.html`. Production service: https://validator.skarn.network. Sources, public bundle, Docker definitions, gateway configuration and deployment scripts are all stored here for recovery on another host.
 
-## Network
+## Operator installation (Linux)
 
-| | |
-|---|---|
-| Chain ID (ZCore L1) | **92673** |
-| Base network | **Avalanche Fuji** (the ZCore L1 runs on top; registered on Fuji's P-Chain) |
-| Native gas token | **ZCR** |
-| Validator token (gate) | **ZEUS**, 1 ZEUS = 1 validator slot |
-| RPC | https://testnet.zcore.network/rpc |
-| Explorer | https://testnet.zcore.network |
-| Stack | avalanchego **v1.15.0-fuji** (Helicon) + subnet-evm **v1.15.0-fuji** (plugin do mesmo release) |
-
-## What you need
-
-1. **1 ZEUS** in an EVM wallet, the validation gate (1 ZEUS = 1 slot). Without it you can't register.
-2. **Test AVAX** on the Fuji **P-Chain**, funds the validator balance + the small continuous
-   P-Chain fee. (Free from the Fuji faucet.)
-3. A little **ZCR** for L1 gas (the approve/register txs). Free from the ZCore faucet.
-4. **A server** with a **public IP** and **port 9651/tcp open to the internet** (P2P/staking).
-   Port 9650 is the API (kept local). Port **9055/tcp** serves the read-only status page (safe to expose).
-5. **Docker** (to run the node) and **Node.js 18+** (to run the register/unstake scripts).
-6. Your **operator private key** (a secp256k1 hex key). The same key holds the ZEUS on the EVM
-   side and the AVAX on the P-Chain side.
-
-Everything below is done from a terminal on your VPS.
-
----
-
-# Part 1: Turn the validator ON (register)
-
-## 1) Run the node
-
-The official image is on Docker Hub, **no build needed**, just pull and run.
-
-**Fastest, one command** (auto-detects your public IP, pulls the image, starts the node):
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/zcr-network/validator/main/install.sh | sh
-```
-
-**Or manually:**
-
-```bash
-docker run -d --name zcore-validator --restart unless-stopped \
-  -p 9650:9650 -p 9651:9651 \
-  -v zcore-data:/root/.avalanchego \
-  zcorenetwork/validator:latest
-docker logs -f zcore-validator   # watch it bootstrap
-```
-
-> The node **auto-detects its public IP** (via `https://api.ipify.org`). To set it explicitly (e.g.
-> behind NAT), add `-e PUBLIC_IP=<your-server-ip>` to the `docker run`.
-
-> **Persist the volume** (`zcore-data`), it holds your identity (NodeID/BLS). Lose it and your NodeID changes.
-
-## 2) Wait for it to sync
-
-The node bootstraps from Avalanche Fuji and tracks the ZCore L1. The installer also starts a
-small **status page**, open it from anywhere in your browser:
-
-```
-http://<your-server-ip>:9055
-```
-
-It shows **Syncing… / ✅ Synced** and your NodeID, auto-refreshing. (It's a separate read-only
-container that reads the node over an internal Docker network, your API port 9650 stays private
-on localhost.) Wait until it says **Synced** before registering.
-
-Prefer the terminal? On the server:
-
-```bash
-curl -s http://localhost:9650/ext/health | grep -o '"healthy":[a-z]*'   # "healthy":true when synced
-```
-
-## 3) Get the register scripts
-
-Clone this repo and install the scripts' dependencies:
-
-```bash
-git clone https://github.com/zcr-network/validator
-cd validator/register
-npm install
-cp .env.example .env
-```
-
-Open `.env` and set your operator key:
-
-```
-PRIVATE_KEY=<your secp256k1 private key, hex>
-```
-
-That single key is used for both sides (EVM wallet that holds ZEUS + P-Chain address that holds
-AVAX). The scripts talk only to the public RPC and the P-Chain, never to a dashboard.
-
-## 4) Fund your two addresses
-
-Print the addresses derived from your key (and your node's identity):
-
-```bash
-node whoami.mjs
-```
-
-You'll see an **EVM address** and a **P-Chain address**. Fund them:
-
-- **EVM address** → send **1 ZEUS** + a little **ZCR** for gas (ZCR from the faucet).
-- **P-Chain address** → send **test AVAX**. Get it from the Fuji faucet
-  (faucet.avax.network / core.app/tools/testnet-faucet); if the faucet only pays the C-Chain,
-  move it **C→P** with the Core wallet's Cross-Chain transfer.
-
-Re-run `node whoami.mjs` until it shows `ZEUS: 1`+ and some `AVAX (P-Chain)`.
-
-## 5) Register (lock 1 ZEUS)
-
-```bash
-node register.mjs
-```
-
-This runs the full flow by itself:
-
-1. reads your node's **NodeID + BLS** from the running node,
-2. approves and **locks 1 ZEUS** in the StakingManager,
-3. registers your node on the **P-Chain** (`RegisterL1ValidatorTx`),
-4. **activates** it on the L1 (`completeValidatorRegistration`),
-5. joins the reward rotation.
-
-> ⏳ Steps 3-4 wait on the P-Chain to settle and can take a few minutes, the script **retries
-> automatically**, so just let it run. It's **resumable**: if it's interrupted, run `node
-> register.mjs` again and it picks up where it left off (it won't lock a second ZEUS).
-
-When it prints **"your validator is registered and active"**, you're validating and earning ZCR:
-- **Rotation reward**, the treasury pays validators round-robin.
-- **Fee tips**, a share of gas fees (the rest is burned).
-
-Keep an eye on the P-Chain balance over time (the validation charges a small continuous fee); top
-it up by sending more AVAX to your P-Chain address if it runs low.
-
----
-
-# Part 2: Turn the validator OFF (unstake, get your 1 ZEUS + AVAX back)
-
-Validating is **fully reversible**, and you do it from the same scripts, **no dashboard**. From
-`validator/register`:
-
-```bash
-node unstake.mjs
-```
-
-This does the reverse of registration:
-
-1. removes your node from the L1 validator set (P-Chain `SetL1ValidatorWeight` to 0),
-2. **refunds the validator's AVAX** to your **P-Chain** address,
-3. **unlocks your 1 ZEUS** back to your EVM wallet.
-
-It prints your ZEUS/AVAX **before and after** so you can see the funds come back.
-
-> ⏳ Like registration, the final step waits on the P-Chain to settle and **retries
-> automatically**. Let it run.
-
-**Re-join anytime.** ZCore does **not** gate re-entry on churn or weight, the only limit is the
-ZEUS gate. Leave today, come back tomorrow with the same node: just run `node register.mjs` again.
-
-Leaving is independent of the box, your node keeps running and can re-register. If you also want to
-**decommission the server**, do the uninstall below (but **unstake first**, or your funds stay locked).
-
----
-
-# Part 3: Update (keep the node, get the new version)
-
-Avalanche activates **network upgrades** on Fuji with a set date. A node left on an outdated version
-**loses the primary network** and every Warp operation (register, remove, activate a validator) stops
-working, not only for you: the whole network loses signing weight.
-
-Updating is one command, and it **keeps your identity**:
+On Ubuntu/Debian, the installer offers to install Docker and missing dependencies from the system package repository, then starts Docker when needed. Create a dedicated directory and run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/zcr-network/validator/main/update.sh | sh
+mkdir -p skarn-validator && cd skarn-validator
+curl -fsSLO https://validator.skarn.network/install.sh
+sh install.sh
 ```
 
-It pulls the latest image from Docker Hub and recreates the container. The data volume (`zcore-data`),
-which holds your **NodeID and BLS key**, is never touched, so you keep the same NodeID and stay
-registered. At the end it prints the new version and your NodeID.
+On startup, the installer creates `.env` with `PRIVATE_KEY=` when missing, or adds the variable without replacing existing entries. It enforces permissions 600 and shows whether the local key is configured in the menu. Fill it locally with `nano .env`; wallet actions validate it again, so restarting the menu is unnecessary. The shell never sources or uploads the file. Only the ephemeral local signer container mounts it read-only. The node and status container do not receive it or the Docker socket. State stays in `.skarn-validator/state` and must be backed up privately.
 
-The version your node is running is shown in the **status page** (`http://<your-server-ip>:9055`), as a
-badge in the top right corner.
+The terminal console clears the screen on entry and between actions, displays a red ASCII Skarn helmet and wordmark, and waits for Enter after operation results. `NO_COLOR` disables colors; a `dumb` terminal also disables screen clearing.
 
----
+When the wallet is missing, a dedicated setup screen offers **N** to generate a new wallet locally after confirmation, or **E** to edit `.env` with nano and use an existing wallet. New keys use the system cryptographic random generator and the secp256k1 range, are saved with mode 600, and are never printed. Back up a new key before funding its wallet through the faucets. Generation is blocked if any nonempty `PRIVATE_KEY`, `EVM_PRIVATE_KEY`, or `PCHAIN_PRIVATE_KEY` exists, including an invalid value; review existing values manually. Wallet operations stay blocked until `PRIVATE_KEY` is valid.
 
-# Part 4: Uninstall (remove the node from this server)
+The main menu displays the EVM, Fuji C-Chain and P-Chain addresses plus AVAX C/P, native SKRN and GRNT balances. EVM and P-Chain derive from the same key unless an existing `PCHAIN_PRIVATE_KEY` override is configured. Opening Wallet refreshes balances. The read-only wallet reader uses the file owner's UID/GID, mounts only `.env`, and never signs or changes validator state. RPC failures display unavailable, independently for each balance. Funding hints apply to a new registration (1 GRNT, at least 0.02 SKRN for fees and P-Chain funding); registered validators still need node and reserve checks in the action flow.
 
-Use `uninstall.sh` when you want to **completely remove** the validator from a server, you're
-decommissioning the box or moving to another host. It **permanently deletes** from this server:
+After successful registration, install.sh explains that the operator can choose **K** to delete `.env` once the wallet key is securely backed up offline. Node and status keep working. Recreate it temporarily for signed maintenance or unstaking, then remove it again. File deletion does not guarantee forensic erasure on SSDs, snapshots or backups. Never delete node identity/data or registration state.
 
-- the containers (`zcore-validator` + `zcore-status`),
-- the data volume (`zcore-data`), this holds your node **identity** (NodeID + BLS key), so it
-  **cannot be recovered** afterwards,
-- the internal network (`zcore-net`) and the images.
+The node uses Docker volume `skarn-validator-data`. Never delete it: it contains TLS/BLS identity and chain data. Open TCP 9651 for peers. RPC 9650 is bound to localhost; the separate status page uses 9055. Monitoring permits GET/HEAD only, caches RPC results and has memory/CPU limits. Its failure does not stop the node.
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/zcr-network/validator/main/uninstall.sh | sh
+## Registration and maintenance
+
+Fuji testnet only: chain 7527. The local client checks network consensus before signing, requires 1 GRNT and SKRN for gas, derives the wallet's P-Chain address, and can export Fuji AVAX from its own C-Chain address and import it on P-Chain. Registration allocates 0.2 test AVAX to maintenance while retaining a fee buffer. Replenishment is suggested below 0.15 AVAX and restores the reserve to 0.2 AVAX. Actual duration depends on network fees.
+
+**Wallet > K** removes the local `.env` only after the operator types `REMOVE KEY` (case insensitive), acknowledging that the key is backed up outside the server. It preserves containers, TLS/BLS identity, chain data and validator state. The signer never deletes the wallet automatically after an operation. Services can be inspected under Repair validator even without a wallet. After explicit removal, startup does not recreate `.env` until the operator chooses wallet setup.
+
+Each financial action needs the operator's local terminal confirmation. Registration resumes from on-chain state. Export markers prevent automatic double exports after interruption. Unknown or unhealthy Skarn consensus blocks validator registration and removal. Own-wallet C↔P transfers use Fuji atomic transactions and do not depend on Skarn validator status. Automated policy/HTTP isolation tests and Docker builds pass. Real ARM64 Ubuntu acceptance covered dependency installation, C→P transfer, registration, diagnosis, removal and return of 1 GRNT plus the remaining AVAX reserve.
+
+## AI trust boundary
+
+`agent/server.mjs` is now only a static public installer server. The AI route was removed at the owner's request. No Codecraft credential is mounted or deployed. All decisions and signing happen locally through the install.sh menu and the isolated client container.
+
+AI supplies a short explanation. Actions, chains, amounts and executable paths are selected and checked by local deterministic policy. AI cannot execute arbitrary code. Provider failure is explicitly shown and falls back to that same local policy. No conversation or wallet data is logged on the backend.
+
+## Deployment and disaster recovery
+
+Run `python3 deploy/publish.py` from this checkout. It builds the public archive/manifest, transfers source to the existing host, builds the isolated backend and validates Caddy before reloading. No cloud resources are provisioned.
+
+Current host: azureuser@20.15.107.188; remote directory `/root/skarn/validator-service`. DNS validator.skarn.network points here. `deploy/compose.yaml`, `Caddyfile.fragment`, `Caddyfile.full` and `Caddyfile.before` are preserved locally. For a replacement host, update the SSH destination in publish.py, restore the gateway/dependencies, point DNS to it, and republish using credentials from the private local `.env`. Never commit generated agent.env.
+
+To restore an operator node, restore its private identity/data volume and local signer state from its offline backup before starting. Never run two instances of one node identity concurrently. Existing Docker operators can download `/update.sh` and run it locally. It reuses the exact data mount, verifies the same NodeID, and retains a stopped rollback container; migration still needs operator acceptance testing. The old public ZCore installer is archived in `origem/`; a legacy container is detected and installation stops rather than generating a replacement identity accidentally.
+
+## Validation
+
+```sh
+node --test skarn/validator/tests/*.test.mjs
+sh -n skarn/validator/install.sh
+python3 skarn/validator/deploy/build-bundle.py
 ```
 
-It asks you to type the exact phrase `DELETE VALIDATOR` to confirm, nothing is removed otherwise.
+Incident evidence and consensus recovery scripts: `../incidentes/2026-10-18-consenso`. The dashboard degradation warning must reflect real health; it must not be hidden to permit registrations.
 
-> 🔴 **Unstake first (Part 2) if you're still registered.** Deleting the node does **not** return
-> your funds, the **1 ZEUS** stays locked and the **AVAX** stays on the P-Chain validation until it
-> drains/expires. Run `node unstake.mjs` **before** you uninstall. The firewall port `9651/tcp` is
-> left as-is, close it manually if you like.
+## Local management menu
 
-## Notes
+Interactive RPC reads retry connection failures, HTTP errors and non-JSON responses every five seconds with a colored connection warning. Type `0` followed by Enter during the retry countdown to cancel; wallet files and pending transfer state are preserved. Transaction broadcasts and valid JSON-RPC application errors are never automatically retried. The read-only home overview continues to show unavailable balances without blocking the menu.
 
-- **Versions are pinned** (avalanchego v1.14.2 + subnet-evm v1.14.2, both from the avalanchego release) and must match, don't bump them.
-- Firewall: `9651/tcp` must be reachable from the internet; `9650/tcp` only if you expose the API.
-- The register/unstake scripts keep their state in `register/validator-state.json` (git-ignored).
-  You can also recover it from the chain, `unstake.mjs` looks your validator up by NodeID if the
-  file is missing.
-- Registering on Fuji's P-Chain carries a small **continuous fee in Fuji AVAX** (testnet AVAX, free
-  from the faucet), keep a little AVAX on your P-Chain address.
+Fuji P-Chain and C-Chain JSON-RPC reads fall back to PublicNode when the official endpoint fails, including wallet balances on the home screen. Atomic C-Chain, X and info APIs are not available on PublicNode and retain the official endpoint with retries. The desktop client in `../desktop` reuses the signer locally while Linux-only signing still reads the local `.env`.
+
+Run `sh install.sh` from the Linux operator folder. The menu can show Fuji AVAX on C-Chain/P-Chain and Skarn SKRN/GRNT balances, install and resume registration, diagnose local/network health, repair interrupted registration or depleted reserves, transfer own AVAX C↔P/import pending exports, top up the validator, remove/refund the validator, and restart stopped node/status containers. Each signing action displays its allocation and asks for confirmation; fees are additional. Available P-Chain wallet balance is separate from locked maintenance reserve. Reserve duration uses current P-Chain validator fee price and may change.
+
+No private wallet files are sent remotely. Shell never sources `.env`; only the short-lived local client reads it. Node and monitor run without wallet mounts. A missing `.env` is created as a mode-600 template for wallet actions; container inspection is available without it. Successful active/funded/healthy verification displays the explicit key-removal option. Node volume and TLS/BLS identity are always preserved; removing stake does not delete node data. An unhealthy network blocks registration and removal. The script cannot repair network-wide consensus from a user's host and never changes quorum, identities or blockchain data automatically.
+
+Current node stack: AvalancheGo and Subnet-EVM v1.15.3, protocol 47 (image updated 2026-11-25; hosts still on v1.15.2 from the 2026-10-24 rollout until the reset). Both release archives are SHA256-verified for AMD64 and ARM64. Systemd nodes were upgraded one at a time, preserving NodeIDs and data; see `../incidentes/2026-10-24-avalanchego/README.md`. Real stake removal passed on Fuji with GRNT and AVAX returned to the operator wallet. See `acceptance/2026-10-18` for test evidence.
+
+The home screen separates available GRNT from the validator stake, checks stake ownership and converts its on-chain weight to GRNT through the StakingManager. The maintenance panel shows locked AVAX, estimated days/hours and daily cost using the current P-Chain fee. Reserve below 0.15 AVAX is highlighted with Fund validator guidance; SKRN below 0.02 and available P-Chain AVAX below 0.05 also trigger fee warnings. Unavailable RPC data is shown explicitly rather than estimated from a default fee.
+
+## Simplified console
+
+The main menu has six entries: Wallet / deposit addresses, Fund validator, Install validator, Repair validator, Remove validator, and Transfer AVAX / C-Chain ↔ P-Chain. Wallet contains existing-key setup, new-wallet creation and explicit key removal. Repair includes inspection and restarting existing node/status containers; those service operations work without a wallet key. Deposit addresses are stored separately in `state/wallet-public.json` with no secrets, so the read-only balance/staking/reserve panel works after `.env` removal. It does not mount the wallet key. Deposit Fuji AVAX at the C-Chain address shown in Wallet. Transfer AVAX asks for a direction, an amount (up to nine decimal places, decimal comma accepted), and confirmation. Export fees are additional; import fees reduce the received amount. Transfers use available wallet funds and do not withdraw the validator reserve. Fund validator replenishes the reserve from available P-Chain AVAX after a separate confirmation. Pending transfers are saved locally and resumed without an automatic second export.
